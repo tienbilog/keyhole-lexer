@@ -5,7 +5,7 @@
 from machines import MACHINES, GROUPS, WORD_TOKENS, COMMENT_TOKENS
 
 REPEAT_LIMIT = {"+": 1, "-": 1, "*": 1, "/": 1, "%": 1, "^": 1, "=": 2, "!": 1, "<": 1, ">": 1,
-                ".": 1, ",": 1, ":": 1, "(": 1, ")": 1, "#": 2, '"': 1, "'": 1, " ": 1}
+                ".": 1, ",": 1, ":": 1, "'": 1}
 OPERATOR_CHARS = set("+-*/^=!.<>")
 
 def is_word_char(c):
@@ -66,14 +66,10 @@ def find_problem(text, pos, token, end):
             return "Invalid operator (repeats of '" + ch + "')", run_end
 
     if ch in OPERATOR_CHARS and end < len(text) and text[end] in OPERATOR_CHARS:
-        # a minus sign right before a digit is a negative number: x=-5, a>=-1
-        starts_negative = (text[end] == "-" and end + 1 < len(text)
-                           and GROUPS["DIGITS"](text[end + 1]))
-        if not starts_negative:
-            run_end = end
-            while run_end < len(text) and text[run_end] in OPERATOR_CHARS:
-                run_end += 1
-            return ("Invalid operator. This operator is not in the Keyhole language", run_end)
+        run_end = end
+        while run_end < len(text) and text[run_end] in OPERATOR_CHARS:
+            run_end += 1
+        return ("Invalid operator. This operator is not in the Keyhole language", run_end)
 
     if text.startswith("#*", pos) and not text[pos:end].endswith("*#"):
         return "Unclosed block comment (no closing '*#')", len(text)
