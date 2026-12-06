@@ -15,6 +15,7 @@
     --error: #ff7b72;
     --line-h: 32px;
     --row-h: 30px;
+    --line-col: 64px;
     --panel-h: 350px;
     --mono: "IBM Plex Mono", "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
   }
@@ -46,7 +47,7 @@
     gap: 12px;
   }
   .labels { margin-bottom: 4px; padding-left: 4px; font-size: 18px; letter-spacing: 0.02em; }
-  .labels .result-labels { display: grid; grid-template-columns: 1fr 1fr; }
+  .labels .result-labels { display: grid; grid-template-columns: var(--line-col) 1fr 1fr; }
 
   /* code editor with line numbers */
   .editor {
@@ -93,17 +94,19 @@
     overflow-y: auto;
     padding: 12px 0;
     background: linear-gradient(to right,
-      var(--panel) 0, var(--panel) calc(50% - 1px),
-      var(--card) calc(50% - 1px), var(--card) calc(50% + 1px),
-      var(--panel) calc(50% + 1px));
+      var(--panel) 0, var(--panel) calc(var(--line-col) + (100% - var(--line-col)) / 2 - 1px),
+      var(--card) calc(var(--line-col) + (100% - var(--line-col)) / 2 - 1px),
+      var(--card) calc(var(--line-col) + (100% - var(--line-col)) / 2 + 1px),
+      var(--panel) calc(var(--line-col) + (100% - var(--line-col)) / 2 + 1px));
     color: var(--panel-text);
     font-size: 15px;
   }
 
   .results .row {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-columns: var(--line-col) minmax(0, 1fr) minmax(0, 1fr);
   }
+  .results .cell.ln { font-size: 13px; padding-left: 20px; padding-right: 4px; user-select: none; }
   .results .cell {
     min-height: var(--row-h);
     padding: 3px 16px;
@@ -162,7 +165,7 @@
     <img class="logo" src="KEYHOLE.png">
   <div class="labels">
     <div>Input Keyhole code</div>
-    <div class="result-labels"><div>Lexemes</div><div>Tokens</div></div>
+    <div class="result-labels"><div></div><div>Lexemes</div><div>Tokens</div></div>
   </div>
 
   <div class="workspace">
@@ -211,20 +214,20 @@
     return div;
   }
 
-  function row(left, right, cls) {
+  function row(line, left, right, cls) {
     const div = document.createElement("div");
     div.className = "row";
-    div.append(cell(left, cls), cell(right, cls));
+    div.append(cell(String(line), "ln"), cell(left, cls), cell(right, cls));
     return div;
   }
 
   function showResults(data) {
     results.textContent = "";
     for (const t of data.tokens) {
-      results.append(row(t.lexeme.replace(/\n/g, "\\n"), t.token));
+      results.append(row(t.line, t.lexeme.replace(/\n/g, "\\n"), t.token));
     }
     for (const e of data.errors) {
-      results.append(row(e.lexeme.replace(/\n/g, "\\n"), "ERROR: " + e.reason, "err"));
+      results.append(row(e.line, e.lexeme.replace(/\n/g, "\\n"), "ERROR: " + e.reason, "err"));
     }
     summary.classList.remove("down");
     summary.textContent = "Total Tokens: " + data.token_count + ", Errors: " + data.error_count;

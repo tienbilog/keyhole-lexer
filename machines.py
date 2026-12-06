@@ -114,9 +114,9 @@ SINGLE_COMMENT_ACCEPT = ["Q135", "Q136"]
 
 BLOCK_COMMENT_TABLE = {
     "Q1":   {"#": "Q135"},
-    "Q135": {"*": "Q137"},                   # "#*": a block comment begins
+    "Q135": {"*": "Q137"},                   # #*: a block comment begins
     "Q137": {"NOT_STAR": "Q137",             # anything inside the block...
-             "*": "Q138"},                   # ...until a "*"
+             "*": "Q138"},                   # until a *
     "Q138": {"*": "Q138",
              "NOT_STAR_HASH": "Q137",        
              "#": "Q139"},                   # "*#" closes the block comment
@@ -129,7 +129,6 @@ COMMA_TABLE,  COMMA_ACCEPT  = symbol_table(",")
 COLON_TABLE,  COLON_ACCEPT  = symbol_table(":")
 LPAREN_TABLE, LPAREN_ACCEPT = symbol_table("(")
 RPAREN_TABLE, RPAREN_ACCEPT = symbol_table(")")
-PERIOD_TABLE, PERIOD_ACCEPT = symbol_table(".")
 
 # para sa new lines and blanks
 NEWLINE_TABLE = {
@@ -177,7 +176,6 @@ MACHINES = [
     ("DELIM_COLON",       COLON_ACCEPT,          COLON_TABLE),
     ("DELIM_LPAREN",      LPAREN_ACCEPT,         LPAREN_TABLE),
     ("DELIM_RPAREN",      RPAREN_ACCEPT,         RPAREN_TABLE),
-    ("PERIOD",            PERIOD_ACCEPT,         PERIOD_TABLE),
     # comments, newline, blanks
     ("SINGLE_COMMENT",    SINGLE_COMMENT_ACCEPT, SINGLE_COMMENT_TABLE),
     ("BLOCK_COMMENT",     BLOCK_COMMENT_ACCEPT,  BLOCK_COMMENT_TABLE),

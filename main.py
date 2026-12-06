@@ -14,8 +14,8 @@ def analyze(source):
     """Runs the lexer and returns plain data (no printing, no input())."""
     tokens, errors = tokenize(source)
     return {
-        "tokens": [{"token": token, "lexeme": lexeme} for token, lexeme in tokens],
-        "errors": [{"lexeme": lexeme, "reason": reason} for lexeme, reason in errors],
+        "tokens": [{"token": token, "lexeme": lexeme, "line": line} for token, lexeme, line in tokens],
+        "errors": [{"lexeme": lexeme, "reason": reason, "line": line} for lexeme, reason, line in errors],
         "token_count": len(tokens),
         "error_count": len(errors),
     }
@@ -55,8 +55,6 @@ class Handler(BaseHTTPRequestHandler):
         except json.JSONDecodeError:
             data = {}
         source = data.get("source", "")
-        if source and not source.endswith("\n"):
-            source += "\n"                  # same as the old terminal: code ends with a newline
         result = json.dumps(analyze(source)).encode("utf-8")
         self.send_bytes(200, "application/json", result)
 
@@ -67,6 +65,3 @@ if __name__ == "__main__":
         HTTPServer(("localhost", PORT), Handler).serve_forever()
     except KeyboardInterrupt:
         print()
-    
-
-     

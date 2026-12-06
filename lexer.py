@@ -2,11 +2,12 @@
 # read as far as it can, and the machine that reads
 # the most characters decides what the next lexeme is.
 
+import bisect
 from machines import MACHINES, GROUPS, WORD_TOKENS, COMMENT_TOKENS
 
-REPEAT_LIMIT = {"+": 1, "-": 1, "*": 1, "/": 1, "%": 1, "^": 1, "=": 2, "!": 1, "<": 1, ">": 1,
-                ".": 1, ",": 1, ":": 1, "'": 1}
-OPERATOR_CHARS = set("+-*/^=!.<>")
+REPEAT_LIMIT = {"+": 1, "-": 1, "*": 1, "/": 1, "=": 2, "!": 1, "<": 1, ">": 1,
+                ",": 1, ":": 1}
+OPERATOR_CHARS = set("+-*/=!<>")
 
 def is_word_char(c):
     return c.isascii() and (c.isalnum() or c == "_")
@@ -66,10 +67,14 @@ def find_problem(text, pos, token, end):
             return "Invalid operator (repeats of '" + ch + "')", run_end
 
     if ch in OPERATOR_CHARS and end < len(text) and text[end] in OPERATOR_CHARS:
-        run_end = end
-        while run_end < len(text) and text[run_end] in OPERATOR_CHARS:
-            run_end += 1
-        return ("Invalid operator. This operator is not in the Keyhole language", run_end)
+        # a minus sign directly before a digit is a negative number (x=-5, a==-1), not an operator
+        is_sign = (text[end] == "-" and end + 1 < len(text)
+                   and "0" <= text[end + 1] <= "9")
+        if not is_sign:
+            run_end = end
+            while run_end < len(text) and text[run_end] in OPERATOR_CHARS:
+                run_end += 1
+            return ("Invalid operator. This operator is not in the Keyhole language", run_end)
 
     if text.startswith("#*", pos) and not text[pos:end].endswith("*#"):
         return "Unclosed block comment (no closing '*#')", len(text)
@@ -86,7 +91,10 @@ def tokenize(text):
     tokens = []
     errors = []
     pos = 0
-    last_token = None                     # the last token that was not a comment
+    newlines = [i for i, c in enumerate(text) if c == "\n"]
+    line_of = lambda p: bisect.bisect_left(newlines, p) + 1      # line number (from 1) of a position
+    last_line = 1                         # line of the last token kept
+    last_token = None                     # the last token that was kept (comments and blanks are not)
 
     while pos < len(text):
         # STEP 1: ask every machine; the longest match wins
@@ -100,17 +108,28 @@ def tokenize(text):
         problem = find_problem(text, pos, best_token, best_end)
         if problem:
             reason, bad_end = problem
-            errors.append((text[pos:bad_end], reason))
+            errors.append((text[pos:bad_end], reason, line_of(pos)))
             pos = bad_end
             continue
 
-        # STEP 3: keep the lexeme. Blanks are dropped, and blank lines make no NEWLINE token.
+        # STEP 3: keep the lexeme. Blanks and comments are dropped, and blank lines make no NEWLINE token.
         lexeme = text[pos:best_end]
-        skip = best_token == "BLANK" or (best_token == "DELIM_NEWLINE" and last_token in (None, "DELIM_NEWLINE"))
-        if not skip:
-            tokens.append((best_token, lexeme))
-            if best_token not in COMMENT_TOKENS:
-                last_token = best_token
+        if best_token in COMMENT_TOKENS:
+            # a block comment that spans lines leaves one newline behind
+            if (best_token == "BLOCK_COMMENT" and "\n" in lexeme
+                    and last_token not in (None, "DELIM_NEWLINE")):
+                tokens.append(("DELIM_NEWLINE", "\n", line_of(pos)))
+                last_token = "DELIM_NEWLINE"
+                last_line = line_of(pos)
+        elif best_token != "BLANK" and not (best_token == "DELIM_NEWLINE"
+                                            and last_token in (None, "DELIM_NEWLINE")):
+            tokens.append((best_token, lexeme, line_of(pos)))
+            last_token = best_token
+            last_line = line_of(pos)
         pos = best_end
 
+    # the last statement does not need its own newline, so add it here
+    if last_token not in (None, "DELIM_NEWLINE"):
+        tokens.append(("DELIM_NEWLINE", "\n", last_line))
+    tokens.append(("END_OF_INPUT", "", last_line))
     return tokens, errors
