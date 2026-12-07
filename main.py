@@ -5,20 +5,44 @@ import json
 import os
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from lexer import tokenize
+from keyhole_parser import parse, grammar_summary
+from parse_tree import make_parse_tree
 
 PORT = 8000
+MAX_STEPS = 3000                    # parser steps sent to the page (the rest are counted, not sent)
 FOLDER = os.path.dirname(os.path.abspath(__file__))
 
 
 def analyze(source):
-    """Runs the lexer and returns plain data (no printing, no input())."""
+    """Runs the lexer, then the parser, and returns plain data (no printing, no input())."""
     tokens, errors = tokenize(source)
     return {
         "tokens": [{"token": token, "lexeme": lexeme, "line": line} for token, lexeme, line in tokens],
         "errors": [{"lexeme": lexeme, "reason": reason, "line": line} for lexeme, reason, line in errors],
         "token_count": len(tokens),
         "error_count": len(errors),
+        "parser": run_parser(tokens, errors),
     }
+
+
+def run_parser(tokens, errors):
+    """The hand-off from the lexer to the parser. The parser only starts when the lexer found no errors."""
+    info = {"grammar": grammar_summary(), "ran": False}
+    if errors:
+        return info
+    result = parse(tokens, trace=True)
+    info["ran"] = True
+    info["ok"] = result.ok
+    info["error"] = result.error            # None, or the message and line of the first syntax error
+    info["step_count"] = len(result.steps)
+    info["steps"] = [{"n": n, "stack": stack, "next": tok, "action": action}
+                     for n, stack, tok, lexeme, action in result.steps[:MAX_STEPS]]
+    try:                                    # the parse tree (only what was parsed, if there is a syntax error)
+        info["tree"] = make_parse_tree(result.derivation, result.ok,
+                                       None if result.ok else result.error["stopped_line"])
+    except RecursionError:
+        info["tree"] = None
+    return info
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -44,7 +68,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.send_bytes(404, "text/plain", b"Not found")
 
-    # the lexer endpoint
+    # the lexer + parser endpoint
     def do_POST(self):
         if self.path != "/tokenize":
             self.send_bytes(404, "text/plain", b"Not found")
@@ -60,7 +84,8 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    print("Keyhole lexer running at http://localhost:" + str(PORT) + "  (Ctrl+C to stop)")
+    print("Keyhole lexer + parser running at http://localhost:" + str(PORT) + "  (Ctrl+C to stop)")
+    print("Parser ready: " + grammar_summary())
     try:
         HTTPServer(("localhost", PORT), Handler).serve_forever()
     except KeyboardInterrupt:
