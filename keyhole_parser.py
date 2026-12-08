@@ -357,7 +357,37 @@ def _error(message, tok, lexeme, line, col, stopped_line=None, related=()):
             "related": [n for n in related if n != line]}
 
 
-def explain_error(tok, lexeme, line, col, expected, open_blocks, previous, line_first, top_closed, ends_after=0):
+class Context:
+    """Bookkeeping used ONLY to write friendlier error messages.
+    It never decides whether the program is valid; the stack does that."""
+
+    def __init__(self):
+        self.open_blocks = []     # (keyword, line) of every script/task/if/for/group not closed yet
+        self.top_closed = None    # (keyword, line) of the last script/task that was closed
+        self.previous = None      # the token matched just before this one
+        self.line_first = None    # the first token of the current line
+
+    def see(self, tok, lexeme, line):
+        """Call this after every matched token."""
+        if tok in ("SCRIPT", "TASK", "IF", "FOR", "GROUP"):
+            self.open_blocks.append((lexeme, line))
+        elif tok == "END" and self.open_blocks:
+            closed = self.open_blocks.pop()
+            if closed[0] in ("script", "task"):
+                self.top_closed = (closed[0], line)
+        if self.previous is None or self.previous == "DELIM_NEWLINE":
+            self.line_first = tok
+        self.previous = tok
+
+    @property
+    def after_apply_or_return(self):
+        """True when the line we just finished began with 'apply' or 'return'."""
+        return self.previous == "DELIM_NEWLINE" and self.line_first in ("APPLY", "RETURN")
+
+
+def explain_error(tok, lexeme, line, col, expected, ctx, ends_after=0):
+    """Turns 'the parser got stuck' into a readable message."""
+    open_blocks = ctx.open_blocks
     missing_end = bool(open_blocks) and (
         tok in ("END_OF_INPUT", "TASK")
         or (tok == "APPLY" and open_blocks[-1][0] not in ("script", "task") and ends_after < len(open_blocks)))
@@ -370,10 +400,10 @@ def explain_error(tok, lexeme, line, col, expected, open_blocks, previous, line_
         return _error(msg, tok, lexeme, opened, col, stopped_line=line)
 
     msg = "unexpected " + describe_found(tok, lexeme) + ", expected " + join_or(expected_names(expected))
-    hint = hint_for(tok, expected, previous == "DELIM_NEWLINE" and line_first in ("APPLY", "RETURN"))
+    hint = hint_for(tok, expected, ctx.after_apply_or_return)
     related = []
-    if not open_blocks and top_closed and "END_OF_INPUT" in expected:
-        kind, closed = top_closed
+    if not open_blocks and ctx.top_closed and "END_OF_INPUT" in expected:
+        kind, closed = ctx.top_closed
         hint = (hint + " " if hint else "") + ("The " + kind + " already ended on line " + str(closed)
                 + ", so this line is outside it. An 'end' above may be missing or extra.")
         related.append(closed)
@@ -381,72 +411,79 @@ def explain_error(tok, lexeme, line, col, expected, open_blocks, previous, line_
         msg += ". Hint: " + hint
     return _error(msg, tok, lexeme, line, col, related=related)
 
+# Three things: a STACK of grammar symbols, the TOKENS, and a position i in the tokens.
+# The stack starts with just the start symbol <program>. Each step pops the top symbol:
+#
+#   1. It is a NON-TERMINAL (like <stmt_list>)
+#        -> EXPAND it: look up TABLE[symbol][next token] to get the rule to use,
+#           then push that rule's symbols (reversed, so the first one ends up on top).
+#   2. It is a TERMINAL (like IDENTIFIER)
+#        -> MATCH it: it must equal the next token. If so, consume the token (i + 1).
+#   3. It is CALL_AHEAD (a zero-width marker)
+#        -> do nothing. It only exists so the table can tell "name(" from "name".
+
+def pick_production(top, toks, i, stack):
+    """Which rule should expand `top`?  Returns (rule, None), or (None, expected tokens) on a syntax error.
+    `stack` is what is left AFTER `top` was popped."""
+    next_token = toks[i][0]
+    rule = TABLE[top].get(lookahead_key(top, toks, i))
+
+    if rule is None:                                   # the table has no rule for this token
+        return None, expected_from_stack(stack + [top])
+
+    if rule == []:                                     # the empty rule (eps) was chosen
+        # The table picks eps whenever the token is in FOLLOW(top), a list that is global.
+        # Double-check against the real stack: does this token fit what actually comes next?
+        # If not, fail now instead of several steps later (this gives a better message).
+        after = expected_from_stack(stack)
+        if next_token not in after:
+            return None, list(FIRST[top] - {EPS}) + after
+
+    return rule, None
+
 
 def parse(tokens, trace=False):
     toks = prepare(tokens)
-    stack = [START]
-    i = 0
-    steps = []
-    derivation = []
-    open_blocks = []                
-    top_closed = None               
-    previous = None                 
-    line_first = None               
-    n = 0
+    stack = [START]                  # the PDA stack. The TOP is the END of this list.
+    i = 0                            # index of the next unread token
+    ctx = Context()                  # only for error messages
+    steps = []                       # the stack trace shown in the UI (when trace=True)
+    derivation = []                  # what parse_tree.py uses to draw the tree
+
+    def log(action):                 # one trace row per step; reads the current step's values
+        if trace:
+            steps.append((len(steps) + 1, before, tok, lexeme, action))
+
+    def fail(expected):              # stop and explain why
+        error = explain_error(tok, lexeme, line, col, expected, ctx, ends_after_line(toks, i))
+        return ParseResult(False, error, steps, len(toks), derivation)
 
     while stack:
-        n += 1
         tok, lexeme, line, col = toks[i]
-        snapshot = stack[::-1] if trace else None
+        before = stack[::-1] if trace else None      # stack as shown in the trace (top first)
         top = stack.pop()
 
-        if top == CALL_AHEAD:                                   
-            if trace:
-                steps.append((n, snapshot, tok, lexeme, "call ahead: NAME '(' means a task call"))
-            continue
+        if top == CALL_AHEAD:                        # 3. marker: nothing to do
+            log("call ahead: NAME '(' means a task call")
 
-        if is_nonterminal(top):
-            key = lookahead_key(top, toks, i)
-            production = TABLE[top].get(key)
-            row = None
-            if production is None:
-                row = expected_from_stack(stack + [top])
-            elif production == []:
-                context = expected_from_stack(stack)
-                if tok not in context:
-                    production = None
-                    row = list(FIRST[top] - {EPS}) + context
-            if production is None:
-                error = explain_error(tok, lexeme, line, col, row, open_blocks, previous, line_first, top_closed,
-                                      ends_after_line(toks, i))
-                return ParseResult(False, error, steps, len(toks), derivation)
-            stack.extend(reversed(production))
-            derivation.append(("E", top, production))
-            if trace:
-                steps.append((n, snapshot, tok, lexeme, top + " -> " + (" ".join(production) if production else "(empty)")))
-            continue
+        elif is_nonterminal(top):                    # 1. EXPAND
+            rule, expected = pick_production(top, toks, i, stack)
+            if rule is None:
+                return fail(expected)
+            stack.extend(reversed(rule))
+            derivation.append(("E", top, rule))
+            log(top + " -> " + (" ".join(rule) or "(empty)"))
 
-        if top != tok:
-            error = explain_error(tok, lexeme, line, col, [top], open_blocks, previous, line_first, top_closed,
-                                  ends_after_line(toks, i))
-            return ParseResult(False, error, steps, len(toks), derivation)
-
-        derivation.append(("M", tok, lexeme, line))
-        if trace:
-            note = "match " + tok + ("  (noise word, dropped)" if tok in NOISE_TOKENS else "")
-            steps.append((n, snapshot, tok, lexeme, note))
-        if tok in ("SCRIPT", "TASK", "IF", "FOR", "GROUP"):
-            open_blocks.append((lexeme, line))
-        elif tok == "END" and open_blocks:
-            closed = open_blocks.pop()
-            if closed[0] in ("script", "task"):
-                top_closed = (closed[0], line)
-        if previous is None or previous == "DELIM_NEWLINE":
-            line_first = tok
-        previous = tok
-        i += 1
+        else:                                        # 2. MATCH
+            if top != tok:
+                return fail([top])
+            derivation.append(("M", tok, lexeme, line))
+            log("match " + tok + ("  (noise word, dropped)" if tok in NOISE_TOKENS else ""))
+            ctx.see(tok, lexeme, line)
+            i += 1
 
     return ParseResult(True, None, steps, len(toks), derivation)
+
 
 def format_trace(steps, stack_symbols=4):
     lines = []
