@@ -123,16 +123,21 @@ body {
 .dot.bad { display: block; background: var(--red); }
 .dot.off { display: block; background: #9a9a9a; }
 
-.thead, .row { display: grid; grid-template-columns: 48px 1fr 1fr; }
+.thead, .row { display: grid; grid-template-columns: 48px calc(50% - 48px) 1fr; }   /* the lexeme/token divider sits at exactly 50% */
 .thead { height: 34px; align-items: center; padding: 0; font-weight: 700; font-size: 15px; text-align: center; }
-.table { overflow-y: auto; padding: 8px 0; }
+.table {
+  overflow-y: auto;
+  padding: 8px 0;
+  scrollbar-gutter: stable both-edges;     /* keeps the content centered, so the divider stays in the middle */
+  /* one divider for the whole box: full height, centered, does not scroll away */
+  background: linear-gradient(#222, #222) center / 1px 100% no-repeat, var(--white);
+}
 .table .row { font-size: 14px; }
 .table .row > div { padding: 3px 14px; min-height: var(--line-h); line-height: 22px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .table .row .ln { font-size: 12px; padding-left: 16px; padding-right: 4px; color: #222; }
-.table .row .tk { border-left: 1px solid #222; }
 .table .row.err { color: var(--red); }
 .table .row .dim { color: var(--muted); font-style: italic; }
-.table.big .row { grid-template-columns: 40px 1fr 1fr; }
+.table.big .row { grid-template-columns: 40px calc(50% - 40px) 1fr; }
 
 .foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 10px; padding: 0 4px; }
 .foot.end { justify-content: flex-end; }
