@@ -206,7 +206,7 @@
     fillTable($("allLexTable"), data);
     $("allTokens").textContent = data ? "Total Tokens: " + data.token_count : "";
     $("allErrors").textContent = data ? "Total Errors: " + data.error_count : "";
-    fillParser($("allParser"), data, true);
+    fillParser($("allParser"), data, false);
     showView("all");
   }
 
