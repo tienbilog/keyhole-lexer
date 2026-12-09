@@ -10,7 +10,7 @@ from keyhole_parser import parse, grammar_summary
 from parse_tree import make_parse_tree
 
 PORT = 8000
-MAX_STEPS = 3000                    # parser steps sent to the page (the rest are counted, not sent)
+MAX_STEPS = 3000                    # parser steps sent to the page 
 FOLDER = os.path.dirname(os.path.abspath(__file__))
 
 # runs the lexer and parser on the given source code, returning a dictionary with the results
