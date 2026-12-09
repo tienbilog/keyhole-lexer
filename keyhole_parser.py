@@ -1,9 +1,8 @@
-NOISE_OPTIONAL = False # hindi keri na optional ang nws... may mga imamali siya sa parser e too late to fix it na yata
+NOISE_OPTIONAL = False
 
-EPS = "eps"                 # epsilon 
-CALL_AHEAD = "CALL_AHEAD"   # zero-width marker: "an assignment value that is a task call"
+EPS = "eps"               # empty production (0 symbols)
+CALL_AHEAD = "CALL_AHEAD" # lookahead marker: assignment RHS starts with `name(` (task call)
 
-# keyhole grammar in ebnf 
 GRAMMAR_TEXT = """
 # program structure
 <program>       ::= <script_block> <task_list> END_OF_INPUT
@@ -80,13 +79,14 @@ GRAMMAR_TEXT = """
 <primary>       ::= INTEGER_LITERAL | ART_OP_SUB INTEGER_LITERAL | STRING_LITERAL | TRUE | FALSE | IDENTIFIER | DELIM_LPAREN <expr> DELIM_RPAREN
 """
 
-# noise words
-if NOISE_OPTIONAL:
-    NOISE_TEXT = "<to_opt> ::= TO | eps\n<from_opt> ::= FROM | eps\n<of_opt> ::= OF | eps\n"
-else:
-    NOISE_TEXT = "<to_opt> ::= TO\n<from_opt> ::= FROM\n<of_opt> ::= OF\n"
+NOISE_TEXT = (
+    "<to_opt> ::= TO | eps\n<from_opt> ::= FROM | eps\n<of_opt> ::= OF | eps\n"
+    if NOISE_OPTIONAL
+    else "<to_opt> ::= TO\n<from_opt> ::= FROM\n<of_opt> ::= OF\n"
+)
 
 NOISE_TOKENS = ("TO", "FROM", "OF")
+COMMENT_TOKENS = ("SINGLE_COMMENT", "BLOCK_COMMENT")
 
 
 class GrammarError(Exception):
@@ -96,245 +96,141 @@ class GrammarError(Exception):
 def is_nonterminal(symbol):
     return symbol.startswith("<")
 
-# turns the grammar into NT: productions 
+
 def load_grammar(text):
-    rules = {} 
+    """Turn EBNF lines into { nonterminal: [production, ...] } and return (rules, start)."""
+    rules = {}
     start = None
-    # reads grammar per line
+
     for raw in text.splitlines():
         line = raw.strip()
-    # if line is empty or a comment, iniiskip
         if not line or line.startswith("#"):
             continue
-    # split the line into left-hand side and right-hand side
-        lhs, rhs = line.split("::=")
+
+        lhs, rhs = line.split("::=", 1)
         lhs = lhs.strip()
-    # if the start symbol is none, set it to the LHS of the production
-        if start is None:
-            start = lhs
-        productions = []
-    # split the right-hand side into alternatives and then into symbols
-        for alternative in rhs.split("|"):
-            symbols = alternative.split()
-            productions.append([] if symbols == [EPS] else symbols)
-        rules[lhs] = productions
-    # check that all non-terminals used in productions are defined
-    for lhs, productions in rules.items():           # catch typos such as an undefined <name>
-        for production in productions:               
-            for symbol in production:
-                if is_nonterminal(symbol) and symbol not in rules:
-                    raise GrammarError("undefined non-terminal " + symbol + " used in " + lhs)
+        start = start or lhs
+        rules[lhs] = [
+            [] if alt.split() == [EPS] else alt.split()
+            for alt in rhs.split("|")
+        ]
+
+    for lhs, productions in rules.items():
+        for symbols in productions:
+            for sym in symbols:
+                if is_nonterminal(sym) and sym not in rules:
+                    raise GrammarError(f"undefined non-terminal {sym} used in {lhs}")
+
     return rules, start
 
-# the first set of a sequence of symbols 
-def first_of_sequence(sequence, FIRST):
-    result = set()
-    # for each symbol sa sequence
-    for symbol in sequence:
-        # if NT, add its first set - epsilon
-        if is_nonterminal(symbol):
-            result |= FIRST[symbol] - {EPS}
-        # if epsilon is not in the first set of the symbol, return the result
-            if EPS not in FIRST[symbol]:
-                return result
-        # if terminal, add it to the result and return
-        else:
-            result.add(symbol)
-            return result
-    result.add(EPS)
-    return result
 
-# compute the first set for all non-terminals in the grammar
+def first_of_sequence(symbols, first_sets):
+    """Tokens that can start `symbols` (plus EPS if every symbol can be empty)."""
+    starts = set()
+    for sym in symbols:
+        if not is_nonterminal(sym):
+            return starts | {sym}
+        starts |= first_sets[sym] - {EPS}
+        if EPS not in first_sets[sym]:
+            return starts
+    return starts | {EPS}
+
+
 def compute_first(rules):
-    FIRST = {nt: set() for nt in rules}
+    first_sets = {nt: set() for nt in rules}
     changed = True
-    # updates the first set until no more changes occur
     while changed:
         changed = False
         for nt, productions in rules.items():
-            for production in productions:
-                new = first_of_sequence(production, FIRST)
-                if not new <= FIRST[nt]:
-                    FIRST[nt] |= new
+            for symbols in productions:
+                added = first_of_sequence(symbols, first_sets) - first_sets[nt]
+                if added:
+                    first_sets[nt] |= added
                     changed = True
-    return FIRST
+    return first_sets
 
-# compute the follow set for all non-terminals in the grammar
-def compute_follow(rules, start, FIRST):
-    FOLLOW = {nt: set() for nt in rules}
+
+def compute_follow(rules, first_sets):
+    follow_sets = {nt: set() for nt in rules}
     changed = True
     while changed:
         changed = False
-        for nt, productions in rules.items():
-            for production in productions:
-                for i, symbol in enumerate(production):
-                    if not is_nonterminal(symbol):
+        for lhs, productions in rules.items():
+            for symbols in productions:
+                for i, sym in enumerate(symbols):
+                    if not is_nonterminal(sym):
                         continue
-                    rest = first_of_sequence(production[i + 1:], FIRST)
-                    new = rest - {EPS}
-                    if EPS in rest:
-                        new = new | FOLLOW[nt]
-                    if not new <= FOLLOW[symbol]:
-                        FOLLOW[symbol] |= new
+                    after = first_of_sequence(symbols[i + 1:], first_sets)
+                    candidates = (after - {EPS}) | (follow_sets[lhs] if EPS in after else set())
+                    added = candidates - follow_sets[sym]
+                    if added:
+                        follow_sets[sym] |= added
                         changed = True
-    return FOLLOW
+    return follow_sets
 
-# build the parse table for the grammar, using the first and follow sets
-def build_table(rules, FIRST, FOLLOW):
-    """TABLE[non-terminal][next token] = the production to use. A cell with two productions is a conflict."""
+
+def build_table(rules, first_sets, follow_sets):
+    """Build LL(1) parse table: TABLE[nonterminal][lookahead_token] = production."""
     table = {nt: {} for nt in rules}
     for nt, productions in rules.items():
         for production in productions:
-            first = first_of_sequence(production, FIRST)
-            keys = [t for t in first if t != EPS]
-            if EPS in first:
-                keys += list(FOLLOW[nt])
-            for token in keys:
-                if token in table[nt] and table[nt][token] != production:
-                    raise GrammarError("not LL(1): " + nt + " on " + token + " has two productions")
-                table[nt][token] = production
+            starts = first_of_sequence(production, first_sets)
+            triggers = [tok for tok in starts if tok != EPS]
+            if EPS in starts:
+                triggers.extend(follow_sets[nt])
+
+            for tok in triggers:
+                if tok in table[nt] and table[nt][tok] != production:
+                    raise GrammarError(f"not LL(1): {nt} on {tok} has two productions")
+                table[nt][tok] = production
     return table
 
-RULES, START = load_grammar(GRAMMAR_TEXT + NOISE_TEXT) # loads grammar and sets the start symbol
-FIRST = compute_first(RULES) # compute the first set for all non-terminals in the grammar
-FOLLOW = compute_follow(RULES, START, FIRST) # compute the follow set for all non-terminals in the grammar
-TABLE = build_table(RULES, FIRST, FOLLOW) # build the parse table for the grammar, using the first and follow sets   
 
-EXPR_FIRST = FIRST["<expr>"] - {EPS}
-STATEMENT_FIRST = FIRST["<statement>"] - {EPS}
-ARITH_OPS = {"ART_OP_ADD", "ART_OP_SUB", "ART_OP_MUL", "ART_OP_DIV"}
-REL_OPS = {"REL_OP_EQUAL_TO", "REL_OP_NOT_EQUAL_TO", "REL_OP_LESS_THAN", "REL_OP_GREATER_THAN",
-           "REL_OP_LESS_EQUAL", "REL_OP_GREATER_EQUAL"}
+RULES, START = load_grammar(GRAMMAR_TEXT + NOISE_TEXT)
+FIRST = compute_first(RULES)
+FOLLOW = compute_follow(RULES, FIRST)
+TABLE = build_table(RULES, FIRST, FOLLOW)
 
-# order in which tokens first appear in the grammar so expected lists always read the same way
-TOKEN_ORDER = {}
-for _productions in RULES.values():
-    for _production in _productions:
-        for _symbol in _production:
-            if not is_nonterminal(_symbol):
-                TOKEN_ORDER.setdefault(_symbol, len(TOKEN_ORDER))
-TOKEN_ORDER["AND"], TOKEN_ORDER["OR"] = TOKEN_ORDER["OR"], TOKEN_ORDER["AND"]
-CLOSERS = ("END", "DELIM_NEWLINE", "END_OF_INPUT")
 
-# readable names for tokens, for error messages
-FRIENDLY = {
-    "DELIM_COLON": "':'", "DELIM_COMMA": "','", "DELIM_LPAREN": "'('", "DELIM_RPAREN": "')'",
-    "DELIM_NEWLINE": "end of line", "END_OF_INPUT": "end of program",
-    "IDENTIFIER": "a name", "INTEGER_LITERAL": "a number", "STRING_LITERAL": "a string in quotes",
-    "ASSIGN_OP": "'='", "ART_OP_ADD": "'+'", "ART_OP_SUB": "'-'", "ART_OP_MUL": "'*'", "ART_OP_DIV": "'/'",
-    "REL_OP_EQUAL_TO": "'=='", "REL_OP_NOT_EQUAL_TO": "'!='", "REL_OP_LESS_THAN": "'<'",
-    "REL_OP_GREATER_THAN": "'>'", "REL_OP_LESS_EQUAL": "'<='", "REL_OP_GREATER_EQUAL": "'>='",
-}
-STATEMENT_START = ("IDENTIFIER", "PLAN", "SHOW", "IF", "FOR", "GROUP")
-
-def friendly(token):
-    return FRIENDLY.get(token, "'" + token.lower() + "'")
-
-def describe_found(token, lexeme):
-    if token == "DELIM_NEWLINE":
-        return "end of line"
-    if token == "END_OF_INPUT":
-        return "end of program"
-    return "'" + lexeme + "'"
-
-def join_or(items):
-    items = list(items)
-    if len(items) > 8:
-        items = items[:8] + ["..."]
-        return ", ".join(items)
-    if len(items) == 1:
-        return items[0]
-    return ", ".join(items[:-1]) + " or " + items[-1]
-
-def expected_names(keys):
-    keys = {k for k in keys if k != CALL_AHEAD}
-    names = []
-    if EXPR_FIRST <= keys:
-        keys -= EXPR_FIRST
-        names.append("an expression")
-    if STATEMENT_FIRST <= keys:
-        keys -= STATEMENT_FIRST
-        names.append("a statement")
-    if ARITH_OPS <= keys:
-        keys -= ARITH_OPS
-        names.append("an arithmetic operator")
-    if REL_OPS <= keys:
-        keys -= REL_OPS
-        names.append("a comparison operator")
-    for k in sorted(keys, key=lambda t: (t in CLOSERS, TOKEN_ORDER.get(t, 999))):
-        name = friendly(k)
-        if name not in names:
-            names.append(name)
-    return names
-
-# pushes the stack in reverse and returns the expected tokens for the current stack, for error messages
 def expected_from_stack(stack):
-    result = []
-    for symbol in reversed(stack):
-        if is_nonterminal(symbol):
-            result += FIRST[symbol] - {EPS}
-            if EPS not in FIRST[symbol]:
-                break
-        elif symbol != CALL_AHEAD:
-            result.append(symbol)
+    """Next tokens expected by looking down the stack from top to bottom."""
+    expected = []
+    for sym in reversed(stack):
+        if sym == CALL_AHEAD:
+            continue
+        if not is_nonterminal(sym):
+            expected.append(sym)
             break
-    return result
-
-
-def hint_for(found, expected_keys, after_end_of_block_line=False):
-    expected = set(expected_keys)
-    if found in expected:
-        return ""
-    at_statement = "PLAN" in expected or "END" in expected
-    if found == "NEEDS" and at_statement:
-        return "needs lines must come first in a script or task, before any statement."
-    if found == "APPLY":
-        return "'apply' must be the last statement of the script, outside any if, for or group."
-    if found == "RETURN":
-        return "'return' is only allowed in a task, as its last line."
-    if found == "ELSE":
-        return "'else' needs a matching 'if'."
-    if after_end_of_block_line and found in STATEMENT_START:
-        return "no statement may follow 'apply' or 'return'."
-    if expected == {"PLAN", "END"}:
-        return "a group can only contain 'plan' lines."
-    if found in REL_OPS and not (expected & REL_OPS):
-        return "a comparison cannot be chained; join two comparisons with 'and' or 'or'."
-    return ""
-
-COMMENT_TOKENS = ("SINGLE_COMMENT", "BLOCK_COMMENT")
+        expected.extend(FIRST[sym] - {EPS})
+        if EPS not in FIRST[sym]:
+            break
+    return expected
 
 
 def prepare(tokens):
+    """Drop comments, normalize (tok, lexeme, line, col), and ensure NL + END_OF_INPUT."""
     prepared = []
     line = 1
     for t in tokens:
         if t[0] in COMMENT_TOKENS:
             continue
-        if len(t) >= 3:                         # the lexer says which line the token is on
+        if len(t) >= 3:
             prepared.append((t[0], t[1], t[2], t[3] if len(t) >= 4 else None))
-        else:                                   # no positions at all: count the NL tokens instead
+        else:
             prepared.append((t[0], t[1], line, None))
             if t[0] == "DELIM_NEWLINE":
                 line += 1
+
     if not prepared or prepared[-1][0] != "END_OF_INPUT":
         _, _, last_line, last_col = prepared[-1] if prepared else (None, None, 1, 1)
         prepared.append(("END_OF_INPUT", "", last_line, last_col))
-    end = prepared[-1]
+
     if len(prepared) >= 2 and prepared[-2][0] != "DELIM_NEWLINE":
-        prepared.insert(len(prepared) - 1, ("DELIM_NEWLINE", "", end[2], end[3]))
+        end_tok = prepared[-1]
+        prepared.insert(len(prepared) - 1, ("DELIM_NEWLINE", "", end_tok[2], end_tok[3]))
+
     return prepared
 
-def ends_after_line(toks, i):
-    j = i
-    while j < len(toks) and toks[j][0] not in ("DELIM_NEWLINE", "END_OF_INPUT"):
-        j += 1
-    j += 1
-    count = 0
-    while j + 1 < len(toks) and toks[j][0] == "END" and toks[j + 1][0] == "DELIM_NEWLINE":
-        count += 1
-        j += 2
-    return count
 
 def lookahead_key(top, toks, i):
     token = toks[i][0]
@@ -342,99 +238,17 @@ def lookahead_key(top, toks, i):
         return CALL_AHEAD
     return token
 
-class ParseResult:
-    def __init__(self, ok, error, steps, token_count, derivation=None):
-        self.ok = ok                # True when the whole program matched the grammar
-        self.error = error          # None, or dict(message, line, col, lexeme)
-        self.steps = steps          # trace of the PDA (only filled when trace=True)
-        self.token_count = token_count
-        self.derivation = derivation if derivation is not None else []
-
-
-def _error(message, tok, lexeme, line, col, stopped_line=None, related=()):
-    return {"message": message, "line": line, "col": col, "lexeme": lexeme, "token": tok,
-            "stopped_line": line if stopped_line is None else stopped_line,
-            "related": [n for n in related if n != line]}
-
-
-class Context:
-    """Bookkeeping used ONLY to write friendlier error messages.
-    It never decides whether the program is valid; the stack does that."""
-
-    def __init__(self):
-        self.open_blocks = []     # (keyword, line) of every script/task/if/for/group not closed yet
-        self.top_closed = None    # (keyword, line) of the last script/task that was closed
-        self.previous = None      # the token matched just before this one
-        self.line_first = None    # the first token of the current line
-
-    def see(self, tok, lexeme, line):
-        """Call this after every matched token."""
-        if tok in ("SCRIPT", "TASK", "IF", "FOR", "GROUP"):
-            self.open_blocks.append((lexeme, line))
-        elif tok == "END" and self.open_blocks:
-            closed = self.open_blocks.pop()
-            if closed[0] in ("script", "task"):
-                self.top_closed = (closed[0], line)
-        if self.previous is None or self.previous == "DELIM_NEWLINE":
-            self.line_first = tok
-        self.previous = tok
-
-    @property
-    def after_apply_or_return(self):
-        """True when the line we just finished began with 'apply' or 'return'."""
-        return self.previous == "DELIM_NEWLINE" and self.line_first in ("APPLY", "RETURN")
-
-
-def explain_error(tok, lexeme, line, col, expected, ctx, ends_after=0):
-    """Turns 'the parser got stuck' into a readable message."""
-    open_blocks = ctx.open_blocks
-    missing_end = bool(open_blocks) and (
-        tok in ("END_OF_INPUT", "TASK")
-        or (tok == "APPLY" and open_blocks[-1][0] not in ("script", "task") and ends_after < len(open_blocks)))
-    if missing_end:
-        kind, opened = open_blocks[-1]
-        found = "unexpected end of program" if tok == "END_OF_INPUT" else "unexpected '" + lexeme + "'"
-        msg = found + ": the '" + kind + "' block opened on line " + str(opened) + " is never closed (missing 'end')"
-        if kind in ("script", "task"):
-            msg += ". Check that every if, for and group inside it has its own 'end'"
-        return _error(msg, tok, lexeme, opened, col, stopped_line=line)
-
-    msg = "unexpected " + describe_found(tok, lexeme) + ", expected " + join_or(expected_names(expected))
-    hint = hint_for(tok, expected, ctx.after_apply_or_return)
-    related = []
-    if not open_blocks and ctx.top_closed and "END_OF_INPUT" in expected:
-        kind, closed = ctx.top_closed
-        hint = (hint + " " if hint else "") + ("The " + kind + " already ended on line " + str(closed)
-                + ", so this line is outside it. An 'end' above may be missing or extra.")
-        related.append(closed)
-    if hint:
-        msg += ". Hint: " + hint
-    return _error(msg, tok, lexeme, line, col, related=related)
-
-# Three things: a STACK of grammar symbols, the TOKENS, and a position i in the tokens.
-# The stack starts with just the start symbol <program>. Each step pops the top symbol:
-#
-#   1. It is a NON-TERMINAL (like <stmt_list>)
-#        -> EXPAND it: look up TABLE[symbol][next token] to get the rule to use,
-#           then push that rule's symbols (reversed, so the first one ends up on top).
-#   2. It is a TERMINAL (like IDENTIFIER)
-#        -> MATCH it: it must equal the next token. If so, consume the token (i + 1).
-#   3. It is CALL_AHEAD (a zero-width marker)
-#        -> do nothing. It only exists so the table can tell "name(" from "name".
 
 def pick_production(top, toks, i, stack):
-    """Which rule should expand `top`?  Returns (rule, None), or (None, expected tokens) on a syntax error.
-    `stack` is what is left AFTER `top` was popped."""
+    """Choose the production for `top`. Returns (rule, None) or (None, expected_tokens)."""
     next_token = toks[i][0]
     rule = TABLE[top].get(lookahead_key(top, toks, i))
 
-    if rule is None:                                   # the table has no rule for this token
+    if rule is None:
         return None, expected_from_stack(stack + [top])
 
-    if rule == []:                                     # the empty rule (eps) was chosen
-        # The table picks eps whenever the token is in FOLLOW(top), a list that is global.
-        # Double-check against the real stack: does this token fit what actually comes next?
-        # If not, fail now instead of several steps later (this gives a better message).
+    if rule == []:
+        # Verify the empty (`eps`) choice fits what can actually follow on the stack.
         after = expected_from_stack(stack)
         if next_token not in after:
             return None, list(FIRST[top] - {EPS}) + after
@@ -442,39 +256,50 @@ def pick_production(top, toks, i, stack):
     return rule, None
 
 
-def parse(tokens, trace=False):
-    toks = prepare(tokens)
-    stack = [START]                  # the PDA stack. The TOP is the END of this list.
-    i = 0                            # index of the next unread token
-    ctx = Context()                  # only for error messages
-    steps = []                       # the stack trace shown in the UI (when trace=True)
-    derivation = []                  # what parse_tree.py uses to draw the tree
+class ParseResult:
+    def __init__(self, ok, error, steps, token_count, derivation=None):
+        self.ok = ok
+        self.error = error
+        self.steps = steps
+        self.token_count = token_count
+        self.derivation = derivation or []
 
-    def log(action):                 # one trace row per step; reads the current step's values
+
+from parser_diagnostics import Context, explain_error, format_trace, grammar_summary 
+
+
+def parse(tokens, trace=False):
+    """Table-driven LL(1) PDA parser. The top of `stack` is the end of the list."""
+    toks = prepare(tokens)
+    stack = [START]
+    i = 0
+    ctx = Context()
+    steps = []
+    derivation = []
+
+    def log(action):
         if trace:
             steps.append((len(steps) + 1, before, tok, lexeme, action))
 
-    def fail(expected):              # stop and explain why
-        error = explain_error(tok, lexeme, line, col, expected, ctx, ends_after_line(toks, i))
+    def fail(expected):
+        error = explain_error(tok, lexeme, line, col, expected, ctx, toks, i)
         return ParseResult(False, error, steps, len(toks), derivation)
 
     while stack:
         tok, lexeme, line, col = toks[i]
-        before = stack[::-1] if trace else None      # stack as shown in the trace (top first)
+        before = stack[::-1] if trace else None
         top = stack.pop()
 
-        if top == CALL_AHEAD:                        # 3. marker: nothing to do
+        if top == CALL_AHEAD:
             log("call ahead: NAME '(' means a task call")
-
-        elif is_nonterminal(top):                    # 1. EXPAND
+        elif is_nonterminal(top):
             rule, expected = pick_production(top, toks, i, stack)
             if rule is None:
                 return fail(expected)
             stack.extend(reversed(rule))
             derivation.append(("E", top, rule))
-            log(top + " -> " + (" ".join(rule) or "(empty)"))
-
-        else:                                        # 2. MATCH
+            log(f"{top} -> {' '.join(rule) or '(empty)'}")
+        else:
             if top != tok:
                 return fail([top])
             derivation.append(("M", tok, lexeme, line))
@@ -483,26 +308,6 @@ def parse(tokens, trace=False):
             i += 1
 
     return ParseResult(True, None, steps, len(toks), derivation)
-
-
-def format_trace(steps, stack_symbols=4):
-    lines = []
-    lines.append("STEP".ljust(6) + "STACK (top first)".ljust(46) + "NEXT TOKEN".ljust(20) + "ACTION")
-    lines.append("-" * 110)
-    for n, snapshot, tok, lexeme, action in steps:
-        shown = snapshot[:stack_symbols]
-        text = " ".join(shown) + (" ..." if len(snapshot) > stack_symbols else "")
-        if len(text) > 44:
-            text = text[:41] + "..."
-        lines.append(str(n).ljust(6) + text.ljust(46) + tok.ljust(20) + action)
-    return "\n".join(lines)
-
-
-def grammar_summary():
-    productions = sum(len(p) for p in RULES.values())
-    cells = sum(len(row) for row in TABLE.values())
-    return (str(len(RULES)) + " non-terminals, " + str(productions) + " productions, "
-            + str(cells) + " parse-table entries, no conflicts (LL(1))")
 
 
 if __name__ == "__main__":
