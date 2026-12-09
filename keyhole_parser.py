@@ -265,7 +265,7 @@ class ParseResult:
         self.derivation = derivation or []
 
 
-from parser_diagnostics import Context, explain_error, format_trace, grammar_summary 
+from parser_diagnostics import Context, explain_error, format_trace, grammar_summary
 
 
 def parse(tokens, trace=False):
@@ -282,7 +282,8 @@ def parse(tokens, trace=False):
             steps.append((len(steps) + 1, before, tok, lexeme, action))
 
     def fail(expected):
-        error = explain_error(tok, lexeme, line, col, expected, ctx, toks, i)
+        error = explain_error(toks, i, tok, lexeme, line, col, expected,
+                              ctx.open_blocks, ctx.previous, ctx.line_first, ctx.top_closed)
         return ParseResult(False, error, steps, len(toks), derivation)
 
     while stack:

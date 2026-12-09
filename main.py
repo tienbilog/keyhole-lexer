@@ -3,6 +3,7 @@
 
 import json
 import os
+import traceback
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from lexer import tokenize
 from keyhole_parser import parse, grammar_summary
@@ -79,7 +80,13 @@ class Handler(BaseHTTPRequestHandler):
         except json.JSONDecodeError:
             data = {}
         source = data.get("source", "")
-        result = json.dumps(analyze(source)).encode("utf-8")
+        try:
+            result = json.dumps(analyze(source)).encode("utf-8")
+        except Exception:
+            traceback.print_exc()           # shows the real bug in the terminal
+            self.send_bytes(500, "application/json",
+                            json.dumps({"error": "internal error, see the terminal"}).encode("utf-8"))
+            return
         self.send_bytes(200, "application/json", result)
 
 
