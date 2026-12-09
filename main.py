@@ -13,9 +13,8 @@ PORT = 8000
 MAX_STEPS = 3000                    # parser steps sent to the page (the rest are counted, not sent)
 FOLDER = os.path.dirname(os.path.abspath(__file__))
 
-
+# runs the lexer and parser on the given source code, returning a dictionary with the results
 def analyze(source):
-    """Runs the lexer, then the parser, and returns plain data (no printing, no input())."""
     tokens, errors = tokenize(source)
     return {
         "tokens": [{"token": token, "lexeme": lexeme, "line": line} for token, lexeme, line in tokens],
@@ -25,20 +24,19 @@ def analyze(source):
         "parser": run_parser(tokens, errors),
     }
 
-
+# runs the parser on the given tokens, returning a dictionary with the results
 def run_parser(tokens, errors):
-    """The hand-off from the lexer to the parser. The parser only starts when the lexer found no errors."""
     info = {"grammar": grammar_summary(), "ran": False}
     if errors:
         return info
     result = parse(tokens, trace=True)
     info["ran"] = True
     info["ok"] = result.ok
-    info["error"] = result.error            # None, or the message and line of the first syntax error
+    info["error"] = result.error            # message and line of the first syntax error
     info["step_count"] = len(result.steps)
     info["steps"] = [{"n": n, "stack": stack, "next": tok, "action": action}
                      for n, stack, tok, lexeme, action in result.steps[:MAX_STEPS]]
-    try:                                    # the parse tree (only what was parsed, if there is a syntax error)
+    try:
         info["tree"] = make_parse_tree(result.derivation, result.ok,
                                        None if result.ok else result.error["stopped_line"])
     except RecursionError:
